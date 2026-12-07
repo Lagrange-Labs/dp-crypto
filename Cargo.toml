@@ -19,8 +19,8 @@ ark-bn254 = { version = "0.5.0", features = ["std"]}
 ark-bls12-381 = { version = "0.5.0", features = ["std"]}
 ark-ec = { version = "0.5.0", features = ["std"]}
 sumcheck_macro = { path = "sumcheck_macro" }
-ec-gpu = { git = "https://github.com/Lagrange-Labs/ec-gpu", branch = "feat/bls12-381", features = ["arkworks"] }
-ec-gpu-gen = { git = "https://github.com/Lagrange-Labs/ec-gpu", branch = "feat/bls12-381", features = ["arkworks"] }
+ec-gpu = { git = "https://github.com/Lagrange-Labs/ec-gpu", branch = "feat/hkzg_gpu", features = ["arkworks"] }
+ec-gpu-gen = { git = "https://github.com/Lagrange-Labs/ec-gpu", branch = "feat/hkzg_gpu", features = ["arkworks"] }
 
 
 [patch.crates-io]
