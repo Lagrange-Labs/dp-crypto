@@ -1,23 +1,30 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use ark_ec::pairing::Pairing;
 
 use ark_ff::PrimeField;
 use ec_gpu_gen::{
-    MultiexpKernel, PolyOpsKernel, program, rust_gpu_tools::Device, threadpool::Worker,
+    MultiexpKernel, PolyOpsKernel, multiexp::GpuAffine, program, rust_gpu_tools::Device,
+    threadpool::Worker,
 };
 
-use super::gpu_curve::{Fr, G1Affine, G1AffineM, G1Projective, GpuG1Affine};
+use super::gpu_curve::GpuCurve;
 use rayon::prelude::*;
 
-pub static GPU_MSM: std::sync::LazyLock<Mutex<GpuMsm>> =
-    std::sync::LazyLock::new(|| Mutex::new(GpuMsm::new().expect("Failed to initialize GPU MSM")));
+/// The host-side layout of a G1 point of `P` handed to the multiexp kernel.
+pub type GpuBase<P> = <<P as GpuCurve>::GpuG1 as GpuAffine>::GpuRepr;
+/// A scalar of `P` in the canonical (non-Montgomery) form the multiexp kernel reads.
+pub type GpuScalar<P> = <<P as Pairing>::ScalarField as PrimeField>::BigInt;
 
-pub struct GpuMsm {
-    kernel: MultiexpKernel<'static, GpuG1Affine>,
-    poly_ops: PolyOpsKernel<Fr>,
+/// The MSM and polynomial kernels of one curve. Each curve has a shared instance,
+/// [`GpuCurve::gpu_msm`].
+pub struct GpuMsm<P: GpuCurve> {
+    kernel: MultiexpKernel<'static, P::GpuG1>,
+    poly_ops: PolyOpsKernel<P::ScalarField>,
     pool: Worker,
 }
 
-impl GpuMsm {
+impl<P: GpuCurve> GpuMsm<P> {
     pub fn new() -> anyhow::Result<Self> {
         let devices = Device::all();
         if devices.is_empty() {
@@ -87,7 +94,11 @@ impl GpuMsm {
         })
     }
 
-    pub fn msm(&mut self, bases: &[G1Affine], scalars: &[Fr]) -> anyhow::Result<G1Projective> {
+    pub fn msm(
+        &mut self,
+        bases: &[P::G1Affine],
+        scalars: &[P::ScalarField],
+    ) -> anyhow::Result<P::G1> {
         if bases.len() != scalars.len() {
             return Err(anyhow::anyhow!(
                 "bases and scalars must have the same length: {} != {}",
@@ -96,8 +107,8 @@ impl GpuMsm {
             ));
         }
 
-        let bases_gpu = convert_bases_to_gpu(bases);
-        let exps = convert_scalars_to_bigint(scalars);
+        let bases_gpu = convert_bases_to_gpu::<P>(bases);
+        let exps = convert_scalars_to_bigint::<P>(scalars);
 
         let result = self
             .kernel
@@ -109,9 +120,9 @@ impl GpuMsm {
 
     pub fn msm_arc(
         &mut self,
-        bases: Arc<Vec<G1AffineM>>,
-        scalars: Arc<Vec<<Fr as PrimeField>::BigInt>>,
-    ) -> anyhow::Result<G1Projective> {
+        bases: Arc<Vec<GpuBase<P>>>,
+        scalars: Arc<Vec<GpuScalar<P>>>,
+    ) -> anyhow::Result<P::G1> {
         self.kernel
             .multiexp(&self.pool, bases, scalars, 0)
             .map_err(|e| anyhow::anyhow!("GPU MSM failed: {e}"))
@@ -123,7 +134,11 @@ impl GpuMsm {
     /// of length n by fixing the lowest variable to value `r`.
     ///
     /// Formula: `out[j] = r * (poly[2j+1] - poly[2j]) + poly[2j]`
-    pub fn fix_var(&self, poly: &[Fr], r: &Fr) -> anyhow::Result<Vec<Fr>> {
+    pub fn fix_var(
+        &self,
+        poly: &[P::ScalarField],
+        r: &P::ScalarField,
+    ) -> anyhow::Result<Vec<P::ScalarField>> {
         self.poly_ops
             .fix_var(poly, r)
             .map_err(|e| anyhow::anyhow!("GPU fix_var failed: {e}"))
@@ -133,7 +148,11 @@ impl GpuMsm {
     ///
     /// Starting from a polynomial of length 2^k, fixes k variables to the given
     /// challenge values, returning the final constant value.
-    pub fn fix_vars(&self, poly: &[Fr], challenges: &[Fr]) -> anyhow::Result<Fr> {
+    pub fn fix_vars(
+        &self,
+        poly: &[P::ScalarField],
+        challenges: &[P::ScalarField],
+    ) -> anyhow::Result<P::ScalarField> {
         self.poly_ops
             .fix_vars(poly, challenges)
             .map_err(|e| anyhow::anyhow!("GPU fix_vars failed: {e}"))
@@ -142,7 +161,11 @@ impl GpuMsm {
     /// Linear combination of polynomials on GPU: out = sum(coeffs[i] * polys[i])
     ///
     /// All polynomials must have the same length.
-    pub fn linear_combine(&self, polys: &[&[Fr]], coeffs: &[Fr]) -> anyhow::Result<Vec<Fr>> {
+    pub fn linear_combine(
+        &self,
+        polys: &[&[P::ScalarField]],
+        coeffs: &[P::ScalarField],
+    ) -> anyhow::Result<Vec<P::ScalarField>> {
         self.poly_ops
             .linear_combine(polys, coeffs)
             .map_err(|e| anyhow::anyhow!("GPU linear_combine failed: {e}"))
@@ -152,23 +175,30 @@ impl GpuMsm {
     ///
     /// Given f(x) and evaluation point u, computes h(x) where:
     /// f(x) = h(x) * (x - u) + f(u)
-    pub fn witness_poly(&self, f: &[Fr], u: &Fr) -> anyhow::Result<Vec<Fr>> {
+    pub fn witness_poly(
+        &self,
+        f: &[P::ScalarField],
+        u: &P::ScalarField,
+    ) -> anyhow::Result<Vec<P::ScalarField>> {
         self.poly_ops
             .witness_poly(f, u)
             .map_err(|e| anyhow::anyhow!("GPU witness_poly failed: {e}"))
     }
 }
 
-impl Default for GpuMsm {
+impl<P: GpuCurve> Default for GpuMsm<P> {
     fn default() -> Self {
         Self::new().expect("Failed to create GpuMsm")
     }
 }
 
-pub fn convert_bases_to_gpu(bases: &[G1Affine]) -> Vec<G1AffineM> {
-    bases.par_iter().map(G1AffineM::from).collect()
+pub fn convert_bases_to_gpu<P: GpuCurve>(bases: &[P::G1Affine]) -> Vec<GpuBase<P>> {
+    bases
+        .par_iter()
+        .map(|b| P::GpuG1::from(*b).to_gpu())
+        .collect()
 }
 
-pub fn convert_scalars_to_bigint(scalars: &[Fr]) -> Vec<<Fr as PrimeField>::BigInt> {
+pub fn convert_scalars_to_bigint<P: GpuCurve>(scalars: &[P::ScalarField]) -> Vec<GpuScalar<P>> {
     scalars.par_iter().map(|s| s.into_bigint()).collect()
 }

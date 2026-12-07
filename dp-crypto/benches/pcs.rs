@@ -63,42 +63,19 @@ mod commit {
         })
     }
 
-    /// The GPU kernels only exist for this curve; the CPU benches above stay on BN254 for the
-    /// comparison with Jolt, and `arkyper_bls12_381_commit` is the CPU baseline for the GPU.
-    type GpuCurve = ark_bls12_381::Bls12_381;
-
-    fn gpu_static_evals(n: usize) -> Vec<ark_bls12_381::Fr> {
-        (0..n).map(|i| ark_bls12_381::Fr::from(i as u64)).collect()
-    }
-
-    #[divan::bench(args = LENS)]
-    fn arkyper_bls12_381_commit(b: Bencher, n: usize) {
-        b.with_inputs(|| {
-            let evals = gpu_static_evals(2u32.pow(n as u32) as usize);
-            (
-                evals,
-                HyperKZG::<GpuCurve>::test_setup(&mut thread_rng(), n),
-            )
-        })
-        .bench_local_values(|(s, (pp, _))| {
-            let poly = ADensePolynomial::new(s);
-            HyperKZG::<GpuCurve>::commit(&pp, &poly)
-        })
-    }
-
     #[divan::bench(args = LENS)]
     #[cfg(feature = "cuda")]
     fn arkyper_gpu_commit(b: Bencher, n: usize) {
         b.with_inputs(|| {
-            let evals = gpu_static_evals(2u32.pow(n as u32) as usize);
+            let evals = arkworks_static_evals(2u32.pow(n as u32) as usize);
             (
                 evals,
-                HyperKZGGpu::<GpuCurve>::test_setup(&mut thread_rng(), n),
+                HyperKZGGpu::<Bn254>::test_setup(&mut thread_rng(), n),
             )
         })
         .bench_local_values(|(s, (pp, _))| {
             let poly = ADensePolynomial::new(s);
-            HyperKZGGpu::<GpuCurve>::commit(&pp, &poly)
+            HyperKZGGpu::<Bn254>::commit(&pp, &poly)
         })
     }
 
@@ -107,15 +84,15 @@ mod commit {
     fn arkyper_gpu_batch_commit<const NUM_BATCHED_POLYS: usize>(b: Bencher, n: usize) {
         b.with_inputs(|| {
             let polys = (0..NUM_BATCHED_POLYS)
-                .map(|_| ADensePolynomial::new(gpu_static_evals(2u32.pow(n as u32) as usize)))
+                .map(|_| ADensePolynomial::new(arkworks_static_evals(2u32.pow(n as u32) as usize)))
                 .collect::<Vec<_>>();
             (
                 polys,
-                HyperKZGGpu::<GpuCurve>::test_setup(&mut thread_rng(), n),
+                HyperKZGGpu::<Bn254>::test_setup(&mut thread_rng(), n),
             )
         })
         .bench_local_values(|(polys, (pp, _))| {
-            HyperKZGGpu::<GpuCurve>::batch_commit(&pp, &polys).unwrap()
+            HyperKZGGpu::<Bn254>::batch_commit(&pp, &polys).unwrap()
         })
     }
 
@@ -289,26 +266,16 @@ mod open {
         use dp_crypto::arkyper::HyperKZGGpu;
 
         b.with_inputs(|| {
-            let evals = (0..2usize.pow(n as u32))
-                .map(|i| ark_bls12_381::Fr::from(i as u64))
-                .collect::<Vec<_>>();
-            let (pp, _) = HyperKZGGpu::<ark_bls12_381::Bls12_381>::test_setup(&mut thread_rng(), n);
+            let evals = arkworks_static_evals(2u32.pow(n as u32) as usize);
+            let (pp, _) = HyperKZGGpu::<Bn254>::test_setup(&mut thread_rng(), n);
             let poly = ADensePolynomial::new_from_smart_slice(SmartSlice::Owned(evals));
             let r_len = poly.num_vars();
-            let point = (0..r_len)
-                .map(|i| ark_bls12_381::Fr::from(i as u64))
-                .collect::<Vec<_>>();
+            let point = (0..r_len).map(|i| Fr::from(i as u64)).collect::<Vec<_>>();
             let transcript = Blake3Transcript::new(b"hyperkzg_test");
             (pp, poly, point, transcript)
         })
         .bench_local_values(|(pp, poly, point, mut prove_transcript)| {
-            HyperKZGGpu::<ark_bls12_381::Bls12_381>::prove(
-                &pp,
-                &poly,
-                &point,
-                None,
-                &mut prove_transcript,
-            )
+            HyperKZGGpu::<Bn254>::prove(&pp, &poly, &point, None, &mut prove_transcript)
         })
     }
 
@@ -319,18 +286,10 @@ mod open {
 
         b.with_inputs(|| {
             let polys = (0..NUM_BATCHED_POLYS)
-                .map(|_| {
-                    ADensePolynomial::new(
-                        (0..2usize.pow(n as u32))
-                            .map(|i| ark_bls12_381::Fr::from(i as u64))
-                            .collect::<Vec<_>>(),
-                    )
-                })
+                .map(|_| ADensePolynomial::new(arkworks_static_evals(2u32.pow(n as u32) as usize)))
                 .collect::<Vec<_>>();
-            let (pp, _) = HyperKZGGpu::<ark_bls12_381::Bls12_381>::test_setup(&mut thread_rng(), n);
-            let point = (0..n)
-                .map(|i| ark_bls12_381::Fr::from(i as u64))
-                .collect::<Vec<_>>();
+            let (pp, _) = HyperKZGGpu::<Bn254>::test_setup(&mut thread_rng(), n);
+            let point = (0..n).map(|i| Fr::from(i as u64)).collect::<Vec<_>>();
             let transcript = Blake3Transcript::new(b"hyperkzg_test");
             (pp, polys, point, transcript)
         })
@@ -342,14 +301,7 @@ mod open {
                 &polys.iter().collect::<Vec<_>>(),
                 &challenges,
             );
-            HyperKZGGpu::<ark_bls12_381::Bls12_381>::prove(
-                &pp,
-                &poly,
-                &point,
-                None,
-                &mut prove_transcript,
-            )
-            .unwrap()
+            HyperKZGGpu::<Bn254>::prove(&pp, &poly, &point, None, &mut prove_transcript).unwrap()
         })
     }
 
@@ -603,5 +555,72 @@ mod open {
             )
             .unwrap()
         });
+    }
+}
+
+/// HyperKZG over BLS12-381, CPU and GPU. The groups above stay on BN254, for the comparison with
+/// the other schemes.
+#[divan::bench_group(sample_count = 3, sample_size = 1)]
+mod bls12_381 {
+    use ark_bls12_381::{Bls12_381, Fr};
+    use ark_ff::AdditiveGroup;
+    use dp_crypto::arkyper::transcript::blake3::Blake3Transcript;
+
+    use super::{ADensePolynomial, Bencher, CommitmentScheme, HyperKZG, LENS, thread_rng};
+
+    fn static_evals(n: usize) -> Vec<Fr> {
+        (0..n).map(|i| Fr::from(i as u64)).collect()
+    }
+
+    fn opening_inputs(n: usize) -> (ADensePolynomial<'static, Fr>, Vec<Fr>, Blake3Transcript) {
+        let poly = ADensePolynomial::new(static_evals(1 << n));
+        let point = (0..n).map(|i| Fr::from(i as u64)).collect();
+        (poly, point, Blake3Transcript::new(b"hyperkzg_test"))
+    }
+
+    #[divan::bench(args = LENS)]
+    fn arkyper_commit(b: Bencher, n: usize) {
+        b.with_inputs(|| {
+            let (pp, _) = HyperKZG::<Bls12_381>::test_setup(&mut thread_rng(), n);
+            (ADensePolynomial::new(static_evals(1 << n)), pp)
+        })
+        .bench_local_values(|(poly, pp)| HyperKZG::<Bls12_381>::commit(&pp, &poly))
+    }
+
+    #[divan::bench(args = LENS)]
+    #[cfg(feature = "cuda")]
+    fn arkyper_gpu_commit(b: Bencher, n: usize) {
+        use dp_crypto::arkyper::HyperKZGGpu;
+
+        b.with_inputs(|| {
+            let (pp, _) = HyperKZGGpu::<Bls12_381>::test_setup(&mut thread_rng(), n);
+            (ADensePolynomial::new(static_evals(1 << n)), pp)
+        })
+        .bench_local_values(|(poly, pp)| HyperKZGGpu::<Bls12_381>::commit(&pp, &poly))
+    }
+
+    #[divan::bench(args = LENS)]
+    fn arkyper_open(b: Bencher, n: usize) {
+        b.with_inputs(|| {
+            let (pp, _) = HyperKZG::<Bls12_381>::test_setup(&mut thread_rng(), n);
+            (pp, opening_inputs(n))
+        })
+        .bench_local_values(|(pp, (poly, point, mut transcript))| {
+            HyperKZG::<Bls12_381>::open(&pp, &poly, &point, &Fr::ZERO, &mut transcript)
+        })
+    }
+
+    #[divan::bench(args = LENS)]
+    #[cfg(feature = "cuda")]
+    fn arkyper_gpu_open(b: Bencher, n: usize) {
+        use dp_crypto::arkyper::HyperKZGGpu;
+
+        b.with_inputs(|| {
+            let (pp, _) = HyperKZGGpu::<Bls12_381>::test_setup(&mut thread_rng(), n);
+            (pp, opening_inputs(n))
+        })
+        .bench_local_values(|(pp, (poly, point, mut transcript))| {
+            HyperKZGGpu::<Bls12_381>::prove(&pp, &poly, &point, None, &mut transcript)
+        })
     }
 }

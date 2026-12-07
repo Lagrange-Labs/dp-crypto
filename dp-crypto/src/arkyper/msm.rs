@@ -29,13 +29,42 @@ pub fn batch_poly_msm<'a, A: AffineRepr>(
     g1_powers: &[A],
     polys: &[impl Borrow<DensePolynomial<'a, A::ScalarField>>],
 ) -> anyhow::Result<Vec<A::Group>> {
+    if let Some(r) = try_batch_poly_msm_gpu::<ark_bn254::Bn254, A>(g1_powers, polys) {
+        return r;
+    }
+    if let Some(r) = try_batch_poly_msm_gpu::<ark_bls12_381::Bls12_381, A>(g1_powers, polys) {
+        return r;
+    }
+    batch_poly_msm_cpu(g1_powers, polys)
+}
+
+/// [`batch_poly_msm_gpu`] when `A` is the G1 of `P`, `None` otherwise.
+#[cfg(any(feature = "cuda", feature = "opencl"))]
+fn try_batch_poly_msm_gpu<'a, P: super::gpu_curve::GpuCurve, A: AffineRepr>(
+    g1_powers: &[A],
+    polys: &[impl Borrow<DensePolynomial<'a, A::ScalarField>>],
+) -> Option<anyhow::Result<Vec<A::Group>>> {
     use std::any::TypeId;
 
-    if TypeId::of::<A>() == TypeId::of::<super::gpu_curve::G1Affine>() {
-        batch_poly_msm_gpu(g1_powers, polys)
-    } else {
-        batch_poly_msm_cpu(g1_powers, polys)
+    if TypeId::of::<A>() != TypeId::of::<P::G1Affine>() {
+        return None;
     }
+    // SAFETY: `A` is `P::G1Affine` (checked above), hence `A::ScalarField` is `P::ScalarField`
+    // and `A::Group` is `P::G1`: these casts are identities.
+    let bases: &[P::G1Affine] =
+        unsafe { std::slice::from_raw_parts(g1_powers.as_ptr().cast(), g1_powers.len()) };
+    let polys: Vec<&DensePolynomial<'a, P::ScalarField>> = polys
+        .iter()
+        .map(|p| unsafe {
+            &*(p.borrow() as *const DensePolynomial<'a, A::ScalarField>
+                as *const DensePolynomial<'a, P::ScalarField>)
+        })
+        .collect();
+    Some(batch_poly_msm_gpu::<P>(bases, &polys).map(|r| {
+        r.into_iter()
+            .map(|g| unsafe { std::mem::transmute_copy::<P::G1, A::Group>(&g) })
+            .collect()
+    }))
 }
 
 pub fn batch_poly_msm_cpu<'a, A: AffineRepr>(
@@ -57,51 +86,32 @@ pub fn batch_poly_msm_cpu<'a, A: AffineRepr>(
 }
 
 #[cfg(any(feature = "cuda", feature = "opencl"))]
-/// MSMs on the GPU. `A` must be [`super::gpu_curve::G1Affine`]: `batch_poly_msm` checks it.
-pub fn batch_poly_msm_gpu<'a, A: AffineRepr>(
-    g1_powers: &[A],
-    polys: &[impl Borrow<DensePolynomial<'a, A::ScalarField>>],
-) -> anyhow::Result<Vec<A::Group>> {
+/// MSMs on the GPU, with the kernels generated for `P`.
+pub fn batch_poly_msm_gpu<'a, P: super::gpu_curve::GpuCurve>(
+    g1_powers: &[P::G1Affine],
+    polys: &[impl Borrow<DensePolynomial<'a, P::ScalarField>>],
+) -> anyhow::Result<Vec<P::G1>> {
     use std::sync::Arc;
 
-    use super::{
-        gpu_curve::{Fr, G1Affine, G1Projective},
-        gpu_msm::{GPU_MSM, convert_bases_to_gpu, convert_scalars_to_bigint},
-    };
+    use super::gpu_msm::{convert_bases_to_gpu, convert_scalars_to_bigint};
 
-    assert_eq!(
-        std::any::TypeId::of::<A>(),
-        std::any::TypeId::of::<G1Affine>(),
-        "the GPU kernels are generated for {} only",
-        std::any::type_name::<G1Affine>()
-    );
-    // SAFETY: `A` is `G1Affine` (asserted above), hence `A::ScalarField` is `Fr` and `A::Group`
-    // is `G1Projective`: these casts are identities.
-    let bases: &[G1Affine] = unsafe { std::mem::transmute(g1_powers) };
-    let bases_gpu = Arc::new(convert_bases_to_gpu(bases));
+    let bases_gpu = Arc::new(convert_bases_to_gpu::<P>(g1_powers));
 
-    let results: Vec<A::Group> = polys
+    polys
         .iter()
         .map(|poly| {
-            let coeffs = poly.borrow().evals_ref();
-            let scalars: &[Fr] = unsafe { std::mem::transmute(coeffs) };
+            let scalars = poly.borrow().evals_ref();
             let msm_size = scalars.len();
-            let scalars_bigint = Arc::new(convert_scalars_to_bigint(&scalars[..msm_size]));
-
+            let scalars_bigint = Arc::new(convert_scalars_to_bigint::<P>(scalars));
             let bases_slice = Arc::new(bases_gpu[..msm_size].to_vec());
 
-            let result: G1Projective = GPU_MSM
+            P::gpu_msm()
                 .lock()
                 .unwrap()
                 .msm_arc(bases_slice, scalars_bigint)
-                .map_err(|e| anyhow::anyhow!("GPU MSM error: {e}"))?;
-
-            let result_generic: A::Group = unsafe { std::mem::transmute_copy(&result) };
-            Ok(result_generic)
+                .map_err(|e| anyhow::anyhow!("GPU MSM error: {e}"))
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-
-    Ok(results)
+        .collect()
 }
 
 pub fn msm<G: CurveGroup<ScalarField = F>, F: PrimeField>(
