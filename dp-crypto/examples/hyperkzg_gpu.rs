@@ -5,11 +5,11 @@
 //! cargo run --example hyperkzg_gpu --features cuda
 //! ```
 
-use ark_bn254::{Bn254, Fr};
-use ark_std::rand::SeedableRng;
 use ark_std::UniformRand;
+use ark_std::rand::SeedableRng;
+use dp_crypto::arkyper::gpu_curve::{Fr, GpuPairing};
 use dp_crypto::{
-    arkyper::{transcript::blake3::Blake3Transcript, CommitmentScheme, HyperKZG, HyperKZGGpu},
+    arkyper::{CommitmentScheme, HyperKZG, HyperKZGGpu, transcript::blake3::Blake3Transcript},
     poly::dense::DensePolynomial,
 };
 use std::time::Instant;
@@ -40,7 +40,7 @@ fn main() -> anyhow::Result<()> {
     // Setup (same for both CPU and GPU)
     println!("Setting up SRS...");
     let start = Instant::now();
-    let (pk, vk) = HyperKZGGpu::<Bn254>::test_setup(&mut rng, num_vars);
+    let (pk, vk) = HyperKZGGpu::<GpuPairing>::test_setup(&mut rng, num_vars);
     println!("  Setup time: {:?}\n", start.elapsed());
 
     // =========================================================================
@@ -50,18 +50,21 @@ fn main() -> anyhow::Result<()> {
 
     // CPU commit
     let start = Instant::now();
-    let (cpu_commitment, _) = HyperKZG::<Bn254>::commit(&pk, &poly)?;
+    let (cpu_commitment, _) = HyperKZG::<GpuPairing>::commit(&pk, &poly)?;
     let cpu_commit_time = start.elapsed();
     println!("  CPU commit time: {:?}", cpu_commit_time);
 
     // GPU commit
     let start = Instant::now();
-    let (gpu_commitment, _) = HyperKZGGpu::<Bn254>::commit(&pk, &poly)?;
+    let (gpu_commitment, _) = HyperKZGGpu::<GpuPairing>::commit(&pk, &poly)?;
     let gpu_commit_time = start.elapsed();
     println!("  GPU commit time: {:?}", gpu_commit_time);
 
     // Verify they match
-    assert_eq!(cpu_commitment.0, gpu_commitment.0, "Commitments should match!");
+    assert_eq!(
+        cpu_commitment.0, gpu_commitment.0,
+        "Commitments should match!"
+    );
     println!("  Commitments match!");
     println!(
         "  Speedup: {:.2}x\n",
@@ -83,18 +86,22 @@ fn main() -> anyhow::Result<()> {
 
     // CPU batch commit
     let start = Instant::now();
-    let cpu_commitments = HyperKZG::<Bn254>::batch_commit(&pk, &polys)?;
+    let cpu_commitments = HyperKZG::<GpuPairing>::batch_commit(&pk, &polys)?;
     let cpu_batch_time = start.elapsed();
     println!("  CPU batch commit time: {:?}", cpu_batch_time);
 
     // GPU batch commit
     let start = Instant::now();
-    let gpu_commitments = HyperKZGGpu::<Bn254>::batch_commit(&pk, &polys)?;
+    let gpu_commitments = HyperKZGGpu::<GpuPairing>::batch_commit(&pk, &polys)?;
     let gpu_batch_time = start.elapsed();
     println!("  GPU batch commit time: {:?}", gpu_batch_time);
 
     // Verify they match
-    for (i, ((cpu_c, _), (gpu_c, _))) in cpu_commitments.iter().zip(gpu_commitments.iter()).enumerate() {
+    for (i, ((cpu_c, _), (gpu_c, _))) in cpu_commitments
+        .iter()
+        .zip(gpu_commitments.iter())
+        .enumerate()
+    {
         assert_eq!(cpu_c.0, gpu_c.0, "Commitment {} should match!", i);
     }
     println!("  All {} commitments match!", num_polys);
@@ -111,14 +118,15 @@ fn main() -> anyhow::Result<()> {
     // CPU prove
     let mut cpu_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    let cpu_proof = HyperKZG::<Bn254>::prove(&pk, &poly, &point, None, &mut cpu_transcript)?;
+    let cpu_proof = HyperKZG::<GpuPairing>::prove(&pk, &poly, &point, None, &mut cpu_transcript)?;
     let cpu_prove_time = start.elapsed();
     println!("  CPU prove time: {:?}", cpu_prove_time);
 
     // GPU prove
     let mut gpu_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    let gpu_proof = HyperKZGGpu::<Bn254>::prove(&pk, &poly, &point, None, &mut gpu_transcript)?;
+    let gpu_proof =
+        HyperKZGGpu::<GpuPairing>::prove(&pk, &poly, &point, None, &mut gpu_transcript)?;
     let gpu_prove_time = start.elapsed();
     println!("  GPU prove time: {:?}", gpu_prove_time);
 
@@ -137,7 +145,7 @@ fn main() -> anyhow::Result<()> {
     // Verify CPU proof
     let mut verify_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    HyperKZG::<Bn254>::verify(
+    HyperKZG::<GpuPairing>::verify(
         &vk,
         &cpu_commitment,
         &point,
@@ -150,7 +158,7 @@ fn main() -> anyhow::Result<()> {
     // Verify GPU proof
     let mut verify_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    HyperKZG::<Bn254>::verify(
+    HyperKZG::<GpuPairing>::verify(
         &vk,
         &gpu_commitment,
         &point,

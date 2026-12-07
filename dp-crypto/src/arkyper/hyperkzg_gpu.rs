@@ -13,18 +13,18 @@ use std::borrow::Borrow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use ark_bn254::{Bn254, Fr, G1Affine, G1Projective};
-use ark_ec::{pairing::Pairing, CurveGroup, VariableBaseMSM};
+use ark_ec::{CurveGroup, VariableBaseMSM, pairing::Pairing};
 
-use super::gpu_msm::{convert_bases_to_gpu, convert_scalars_to_bigint, GPU_MSM};
+use super::gpu_curve::{Fr, G1Affine, G1Projective, GpuPairing};
+use super::gpu_msm::{GPU_MSM, convert_bases_to_gpu, convert_scalars_to_bigint};
 use super::transcript::Transcript;
 use super::{
-    kzg_open_batch, HyperKZGCommitment, HyperKZGProof, HyperKZGProverKey, HyperKZGVerifierKey,
-    HyperKZGSRS,
+    HyperKZGCommitment, HyperKZGProof, HyperKZGProverKey, HyperKZGSRS, HyperKZGVerifierKey,
+    kzg_open_batch,
 };
 use crate::arkyper::interface::CommitmentScheme;
 use crate::poly::dense::DensePolynomial;
-use ec_gpu_gen::{program, rust_gpu_tools::Device, PolyOpsKernel};
+use ec_gpu_gen::{PolyOpsKernel, program, rust_gpu_tools::Device};
 
 /// GPU-accelerated HyperKZG implementation.
 ///
@@ -225,7 +225,7 @@ pub fn cpu_batch_commit(
 // HyperKZG GPU Open Implementation
 // ============================================================================
 
-impl HyperKZGGpu<Bn254> {
+impl HyperKZGGpu<GpuPairing> {
     /// GPU-accelerated open operation.
     ///
     /// This uses GPU for:
@@ -233,12 +233,12 @@ impl HyperKZGGpu<Bn254> {
     /// 2. MSM for intermediate commitments
     /// 3. KZG batch open witness computations
     pub fn open_gpu<ProofTranscript: Transcript>(
-        pk: &HyperKZGProverKey<Bn254>,
+        pk: &HyperKZGProverKey<GpuPairing>,
         poly: &DensePolynomial<Fr>,
         point: &[Fr],
         _eval: &Fr,
         transcript: &mut ProofTranscript,
-    ) -> anyhow::Result<HyperKZGProof<Bn254>> {
+    ) -> anyhow::Result<HyperKZGProof<GpuPairing>> {
         let ell = point.len();
         let n = poly.len();
         assert_eq!(n, 1 << ell);
@@ -281,12 +281,12 @@ impl HyperKZGGpu<Bn254> {
 
     /// CPU reference open operation (for comparison).
     pub fn open_cpu<ProofTranscript: Transcript>(
-        pk: &HyperKZGProverKey<Bn254>,
+        pk: &HyperKZGProverKey<GpuPairing>,
         poly: &DensePolynomial<Fr>,
         point: &[Fr],
         _eval: &Fr,
         transcript: &mut ProofTranscript,
-    ) -> anyhow::Result<HyperKZGProof<Bn254>> {
+    ) -> anyhow::Result<HyperKZGProof<GpuPairing>> {
         let ell = point.len();
         let n = poly.len();
         assert_eq!(n, 1 << ell);
@@ -329,13 +329,13 @@ impl HyperKZGGpu<Bn254> {
 // CommitmentScheme Implementation for GPU
 // ============================================================================
 
-impl CommitmentScheme for HyperKZGGpu<Bn254> {
+impl CommitmentScheme for HyperKZGGpu<GpuPairing> {
     type Field = Fr;
-    type ProverSetup = HyperKZGProverKey<Bn254>;
-    type VerifierSetup = HyperKZGVerifierKey<Bn254>;
-    type Commitment = HyperKZGCommitment<Bn254>;
-    type Proof = HyperKZGProof<Bn254>;
-    type BatchedProof = HyperKZGProof<Bn254>;
+    type ProverSetup = HyperKZGProverKey<GpuPairing>;
+    type VerifierSetup = HyperKZGVerifierKey<GpuPairing>;
+    type Commitment = HyperKZGCommitment<GpuPairing>;
+    type Proof = HyperKZGProof<GpuPairing>;
+    type BatchedProof = HyperKZGProof<GpuPairing>;
     type OpeningProofHint = ();
 
     fn test_setup<R: ark_std::rand::Rng + ark_std::rand::RngCore>(
@@ -402,7 +402,14 @@ impl CommitmentScheme for HyperKZGGpu<Bn254> {
         commitment: &Self::Commitment,
     ) -> anyhow::Result<()> {
         // Use the existing verify implementation
-        super::HyperKZG::<Bn254>::verify(setup, commitment, opening_point, opening, proof, transcript)
+        super::HyperKZG::<GpuPairing>::verify(
+            setup,
+            commitment,
+            opening_point,
+            opening,
+            proof,
+            transcript,
+        )
     }
 
     fn protocol_name() -> &'static [u8] {
@@ -417,11 +424,11 @@ impl CommitmentScheme for HyperKZGGpu<Bn254> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arkyper::transcript::blake3::Blake3Transcript;
     use crate::arkyper::HyperKZG;
+    use crate::arkyper::transcript::blake3::Blake3Transcript;
     use crate::poly::challenge;
-    use ark_std::rand::SeedableRng;
     use ark_std::UniformRand;
+    use ark_std::rand::SeedableRng;
 
     /// Test that GPU fix_var matches CPU fix_var.
     #[test]
@@ -504,7 +511,7 @@ mod tests {
                 .collect();
 
             // Setup SRS
-            let srs = HyperKZGSRS::<Bn254>::setup(&mut rng, n);
+            let srs = HyperKZGSRS::<GpuPairing>::setup(&mut rng, n);
             let (pk, _) = srs.trim(n);
 
             let poly_refs: Vec<&DensePolynomial<Fr>> = polys.iter().collect();
@@ -543,22 +550,22 @@ mod tests {
                 .collect();
             let eval = poly.evaluate(&point).expect("eval failed");
 
-            let srs = HyperKZGSRS::<Bn254>::setup(&mut rng, n);
+            let srs = HyperKZGSRS::<GpuPairing>::setup(&mut rng, n);
             let (pk, vk) = srs.trim(n);
 
             // Get commitment (should be same for both)
-            let (comm, _) = HyperKZG::<Bn254>::commit(&pk, &poly).expect("commit failed");
+            let (comm, _) = HyperKZG::<GpuPairing>::commit(&pk, &poly).expect("commit failed");
 
             // CPU open
             let mut cpu_transcript = Blake3Transcript::new(b"TestOpen");
             let cpu_proof =
-                HyperKZGGpu::<Bn254>::open_cpu(&pk, &poly, &point, &eval, &mut cpu_transcript)
+                HyperKZGGpu::<GpuPairing>::open_cpu(&pk, &poly, &point, &eval, &mut cpu_transcript)
                     .expect("CPU open failed");
 
             // GPU open
             let mut gpu_transcript = Blake3Transcript::new(b"TestOpen");
             let gpu_proof =
-                HyperKZGGpu::<Bn254>::open_gpu(&pk, &poly, &point, &eval, &mut gpu_transcript)
+                HyperKZGGpu::<GpuPairing>::open_gpu(&pk, &poly, &point, &eval, &mut gpu_transcript)
                     .expect("GPU open failed");
 
             // Compare intermediate commitments
@@ -590,12 +597,26 @@ mod tests {
 
             // Verify both proofs
             let mut verify_transcript = Blake3Transcript::new(b"TestOpen");
-            HyperKZG::<Bn254>::verify(&vk, &comm, &point, &eval, &cpu_proof, &mut verify_transcript)
-                .expect("CPU proof verification failed");
+            HyperKZG::<GpuPairing>::verify(
+                &vk,
+                &comm,
+                &point,
+                &eval,
+                &cpu_proof,
+                &mut verify_transcript,
+            )
+            .expect("CPU proof verification failed");
 
             let mut verify_transcript = Blake3Transcript::new(b"TestOpen");
-            HyperKZG::<Bn254>::verify(&vk, &comm, &point, &eval, &gpu_proof, &mut verify_transcript)
-                .expect("GPU proof verification failed");
+            HyperKZG::<GpuPairing>::verify(
+                &vk,
+                &comm,
+                &point,
+                &eval,
+                &gpu_proof,
+                &mut verify_transcript,
+            )
+            .expect("GPU proof verification failed");
         }
     }
 
@@ -620,15 +641,15 @@ mod tests {
             let eval = poly.evaluate(&point).expect("eval failed");
 
             // Setup using trait
-            let (pk, vk) = HyperKZGGpu::<Bn254>::test_setup(&mut rng, ell);
+            let (pk, vk) = HyperKZGGpu::<GpuPairing>::test_setup(&mut rng, ell);
 
             // CPU commit (using original HyperKZG)
             let (cpu_comm, _) =
-                HyperKZG::<Bn254>::commit(&pk, &poly).expect("CPU commit failed");
+                HyperKZG::<GpuPairing>::commit(&pk, &poly).expect("CPU commit failed");
 
             // GPU commit (using HyperKZGGpu)
             let (gpu_comm, _) =
-                HyperKZGGpu::<Bn254>::commit(&pk, &poly).expect("GPU commit failed");
+                HyperKZGGpu::<GpuPairing>::commit(&pk, &poly).expect("GPU commit failed");
 
             assert_eq!(
                 cpu_comm.0, gpu_comm.0,
@@ -637,18 +658,19 @@ mod tests {
 
             // CPU prove (using original HyperKZG)
             let mut cpu_transcript = Blake3Transcript::new(b"TraitTest");
-            let cpu_proof = HyperKZG::<Bn254>::prove(&pk, &poly, &point, None, &mut cpu_transcript)
-                .expect("CPU prove failed");
+            let cpu_proof =
+                HyperKZG::<GpuPairing>::prove(&pk, &poly, &point, None, &mut cpu_transcript)
+                    .expect("CPU prove failed");
 
             // GPU prove (using HyperKZGGpu trait)
             let mut gpu_transcript = Blake3Transcript::new(b"TraitTest");
             let gpu_proof =
-                HyperKZGGpu::<Bn254>::prove(&pk, &poly, &point, None, &mut gpu_transcript)
+                HyperKZGGpu::<GpuPairing>::prove(&pk, &poly, &point, None, &mut gpu_transcript)
                     .expect("GPU prove failed");
 
             // Verify both proofs
             let mut verify_transcript = Blake3Transcript::new(b"TraitTest");
-            HyperKZG::<Bn254>::verify(
+            HyperKZG::<GpuPairing>::verify(
                 &vk,
                 &cpu_comm,
                 &point,
@@ -659,7 +681,7 @@ mod tests {
             .expect("CPU proof verification failed");
 
             let mut verify_transcript = Blake3Transcript::new(b"TraitTest");
-            HyperKZGGpu::<Bn254>::verify(
+            HyperKZGGpu::<GpuPairing>::verify(
                 &vk,
                 &gpu_proof,
                 &mut verify_transcript,
@@ -693,13 +715,13 @@ mod tests {
             })
             .collect();
 
-        let (pk, _) = HyperKZGGpu::<Bn254>::test_setup(&mut rng, ell);
+        let (pk, _) = HyperKZGGpu::<GpuPairing>::test_setup(&mut rng, ell);
 
         // CPU batch commit
-        let cpu_commits = HyperKZG::<Bn254>::batch_commit(&pk, &polys).expect("CPU failed");
+        let cpu_commits = HyperKZG::<GpuPairing>::batch_commit(&pk, &polys).expect("CPU failed");
 
         // GPU batch commit
-        let gpu_commits = HyperKZGGpu::<Bn254>::batch_commit(&pk, &polys).expect("GPU failed");
+        let gpu_commits = HyperKZGGpu::<GpuPairing>::batch_commit(&pk, &polys).expect("GPU failed");
 
         assert_eq!(cpu_commits.len(), gpu_commits.len());
         for (i, ((cpu_c, _), (gpu_c, _))) in cpu_commits.iter().zip(gpu_commits.iter()).enumerate()

@@ -31,8 +31,8 @@ pub fn batch_poly_msm<'a, A: AffineRepr>(
 ) -> anyhow::Result<Vec<A::Group>> {
     use std::any::TypeId;
 
-    if TypeId::of::<A>() == TypeId::of::<ark_bn254::G1Affine>() {
-        batch_poly_msm_gpu_bn254(g1_powers, polys)
+    if TypeId::of::<A>() == TypeId::of::<super::gpu_curve::G1Affine>() {
+        batch_poly_msm_gpu(g1_powers, polys)
     } else {
         batch_poly_msm_cpu(g1_powers, polys)
     }
@@ -57,28 +57,40 @@ pub fn batch_poly_msm_cpu<'a, A: AffineRepr>(
 }
 
 #[cfg(any(feature = "cuda", feature = "opencl"))]
-pub fn batch_poly_msm_gpu_bn254<'a, A: AffineRepr>(
+/// MSMs on the GPU. `A` must be [`super::gpu_curve::G1Affine`]: `batch_poly_msm` checks it.
+pub fn batch_poly_msm_gpu<'a, A: AffineRepr>(
     g1_powers: &[A],
     polys: &[impl Borrow<DensePolynomial<'a, A::ScalarField>>],
 ) -> anyhow::Result<Vec<A::Group>> {
     use std::sync::Arc;
 
-    use super::gpu_msm::{GPU_MSM, convert_bases_to_gpu, convert_scalars_to_bigint};
+    use super::{
+        gpu_curve::{Fr, G1Affine, G1Projective},
+        gpu_msm::{GPU_MSM, convert_bases_to_gpu, convert_scalars_to_bigint},
+    };
 
-    let bases: &[ark_bn254::G1Affine] = unsafe { std::mem::transmute(g1_powers) };
+    assert_eq!(
+        std::any::TypeId::of::<A>(),
+        std::any::TypeId::of::<G1Affine>(),
+        "the GPU kernels are generated for {} only",
+        std::any::type_name::<G1Affine>()
+    );
+    // SAFETY: `A` is `G1Affine` (asserted above), hence `A::ScalarField` is `Fr` and `A::Group`
+    // is `G1Projective`: these casts are identities.
+    let bases: &[G1Affine] = unsafe { std::mem::transmute(g1_powers) };
     let bases_gpu = Arc::new(convert_bases_to_gpu(bases));
 
     let results: Vec<A::Group> = polys
         .iter()
         .map(|poly| {
             let coeffs = poly.borrow().evals_ref();
-            let scalars: &[ark_bn254::Fr] = unsafe { std::mem::transmute(coeffs) };
+            let scalars: &[Fr] = unsafe { std::mem::transmute(coeffs) };
             let msm_size = scalars.len();
             let scalars_bigint = Arc::new(convert_scalars_to_bigint(&scalars[..msm_size]));
 
             let bases_slice = Arc::new(bases_gpu[..msm_size].to_vec());
 
-            let result: ark_bn254::G1Projective = GPU_MSM
+            let result: G1Projective = GPU_MSM
                 .lock()
                 .unwrap()
                 .msm_arc(bases_slice, scalars_bigint)

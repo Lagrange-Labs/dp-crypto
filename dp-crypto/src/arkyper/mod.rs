@@ -26,6 +26,8 @@ use serde::Serialize;
 use std::borrow::Borrow;
 use std::marker::PhantomData;
 #[cfg(any(feature = "cuda", feature = "opencl"))]
+pub mod gpu_curve;
+#[cfg(any(feature = "cuda", feature = "opencl"))]
 pub mod gpu_msm;
 #[cfg(any(feature = "cuda", feature = "opencl"))]
 pub mod hyperkzg_gpu;
@@ -646,8 +648,8 @@ mod tests {
 #[cfg(all(test, any(feature = "cuda", feature = "opencl")))]
 mod gpu_tests {
     use super::*;
+    use crate::arkyper::gpu_curve::{Fr, G1Affine, GpuPairing};
     use crate::{arkyper::transcript::blake3::Blake3Transcript, poly::challenge};
-    use ark_bn254::{Bn254, Fr, G1Affine};
     use ark_ec::CurveGroup;
     use ark_std::{UniformRand, rand::SeedableRng};
 
@@ -661,11 +663,13 @@ mod gpu_tests {
             let poly = DensePolynomial::from(poly_raw);
 
             let srs = HyperKZGSRS::setup(&mut rng, n);
-            let (pk, _): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+            let (pk, _): (
+                HyperKZGProverKey<GpuPairing>,
+                HyperKZGVerifierKey<GpuPairing>,
+            ) = srs.trim(n);
 
             let cpu_result = msm::batch_poly_msm_cpu::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap();
-            let gpu_result =
-                msm::batch_poly_msm_gpu_bn254::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap();
+            let gpu_result = msm::batch_poly_msm_gpu::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap();
 
             assert_eq!(cpu_result.len(), gpu_result.len());
             for (cpu, gpu) in cpu_result.iter().zip(gpu_result.iter()) {
@@ -688,11 +692,14 @@ mod gpu_tests {
             let poly = DensePolynomial::from(poly_raw);
 
             let srs = HyperKZGSRS::setup(&mut rng, n);
-            let (pk, _): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+            let (pk, _): (
+                HyperKZGProverKey<GpuPairing>,
+                HyperKZGVerifierKey<GpuPairing>,
+            ) = srs.trim(n);
 
             let cpu_commit =
                 msm::batch_poly_msm_cpu::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap()[0];
-            let gpu_commit = HyperKZG::<Bn254>::commit(&pk, &poly).unwrap().0;
+            let gpu_commit = HyperKZG::<GpuPairing>::commit(&pk, &poly).unwrap().0;
 
             assert_eq!(
                 cpu_commit.into_affine(),
@@ -716,7 +723,10 @@ mod gpu_tests {
             let eval = poly.evaluate(&point).unwrap();
 
             let srs = HyperKZGSRS::setup(&mut rng, n);
-            let (pk, vk): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+            let (pk, vk): (
+                HyperKZGProverKey<GpuPairing>,
+                HyperKZGVerifierKey<GpuPairing>,
+            ) = srs.trim(n);
 
             let (comm, _) = HyperKZG::commit(&pk, &poly).unwrap();
 
@@ -744,13 +754,15 @@ mod gpu_tests {
             .collect();
 
         let srs = HyperKZGSRS::setup(&mut rng, n);
-        let (pk, _): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+        let (pk, _): (
+            HyperKZGProverKey<GpuPairing>,
+            HyperKZGVerifierKey<GpuPairing>,
+        ) = srs.trim(n);
 
         let poly_refs: Vec<&DensePolynomial<Fr>> = polys.iter().collect();
 
         let cpu_results = msm::batch_poly_msm_cpu::<G1Affine>(pk.g1_powers(), &poly_refs).unwrap();
-        let gpu_results =
-            msm::batch_poly_msm_gpu_bn254::<G1Affine>(pk.g1_powers(), &poly_refs).unwrap();
+        let gpu_results = msm::batch_poly_msm_gpu::<G1Affine>(pk.g1_powers(), &poly_refs).unwrap();
 
         assert_eq!(cpu_results.len(), gpu_results.len());
         for (i, (cpu, gpu)) in cpu_results.iter().zip(gpu_results.iter()).enumerate() {
