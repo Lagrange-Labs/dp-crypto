@@ -26,6 +26,8 @@ use serde::Serialize;
 use std::borrow::Borrow;
 use std::marker::PhantomData;
 #[cfg(any(feature = "cuda", feature = "opencl"))]
+pub mod gpu_curve;
+#[cfg(any(feature = "cuda", feature = "opencl"))]
 pub mod gpu_msm;
 #[cfg(any(feature = "cuda", feature = "opencl"))]
 pub mod hyperkzg_gpu;
@@ -646,26 +648,27 @@ mod tests {
 #[cfg(all(test, any(feature = "cuda", feature = "opencl")))]
 mod gpu_tests {
     use super::*;
+    use crate::arkyper::gpu_curve::GpuCurve;
     use crate::{arkyper::transcript::blake3::Blake3Transcript, poly::challenge};
-    use ark_bn254::{Bn254, Fr, G1Affine};
     use ark_ec::CurveGroup;
     use ark_std::{UniformRand, rand::SeedableRng};
 
-    #[test]
-    fn test_msm_gpu_vs_cpu() {
+    fn test_msm_gpu_vs_cpu<P: GpuCurve>() {
         for ell in [10, 12, 14] {
             let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(ell as u64);
             let n = 1 << ell;
 
-            let poly_raw = (0..n).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>();
+            let poly_raw = (0..n)
+                .map(|_| P::ScalarField::rand(&mut rng))
+                .collect::<Vec<_>>();
             let poly = DensePolynomial::from(poly_raw);
 
             let srs = HyperKZGSRS::setup(&mut rng, n);
-            let (pk, _): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+            let (pk, _): (HyperKZGProverKey<P>, HyperKZGVerifierKey<P>) = srs.trim(n);
 
-            let cpu_result = msm::batch_poly_msm_cpu::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap();
-            let gpu_result =
-                msm::batch_poly_msm_gpu_bn254::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap();
+            let cpu_result =
+                msm::batch_poly_msm_cpu::<P::G1Affine>(pk.g1_powers(), &[&poly]).unwrap();
+            let gpu_result = msm::batch_poly_msm_gpu::<P>(pk.g1_powers(), &[&poly]).unwrap();
 
             assert_eq!(cpu_result.len(), gpu_result.len());
             for (cpu, gpu) in cpu_result.iter().zip(gpu_result.iter()) {
@@ -678,21 +681,22 @@ mod gpu_tests {
         }
     }
 
-    #[test]
-    fn test_commit_gpu_vs_cpu() {
+    fn test_commit_gpu_vs_cpu<P: GpuCurve>() {
         for ell in [10, 12, 14] {
             let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(ell as u64 + 100);
             let n = 1 << ell;
 
-            let poly_raw = (0..n).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>();
+            let poly_raw = (0..n)
+                .map(|_| P::ScalarField::rand(&mut rng))
+                .collect::<Vec<_>>();
             let poly = DensePolynomial::from(poly_raw);
 
             let srs = HyperKZGSRS::setup(&mut rng, n);
-            let (pk, _): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+            let (pk, _): (HyperKZGProverKey<P>, HyperKZGVerifierKey<P>) = srs.trim(n);
 
             let cpu_commit =
-                msm::batch_poly_msm_cpu::<G1Affine>(pk.g1_powers(), &[&poly]).unwrap()[0];
-            let gpu_commit = HyperKZG::<Bn254>::commit(&pk, &poly).unwrap().0;
+                msm::batch_poly_msm_cpu::<P::G1Affine>(pk.g1_powers(), &[&poly]).unwrap()[0];
+            let gpu_commit = HyperKZG::<P>::commit(&pk, &poly).unwrap().0;
 
             assert_eq!(
                 cpu_commit.into_affine(),
@@ -702,55 +706,58 @@ mod gpu_tests {
         }
     }
 
-    #[test]
-    fn test_open_gpu_produces_valid_proof() {
+    fn test_open_gpu_produces_valid_proof<P: GpuCurve>() {
         for ell in [10, 12] {
             let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(ell as u64 + 200);
             let n = 1 << ell;
 
-            let poly_raw = (0..n).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>();
+            let poly_raw = (0..n)
+                .map(|_| P::ScalarField::rand(&mut rng))
+                .collect::<Vec<_>>();
             let poly = DensePolynomial::from(poly_raw);
             let point = (0..ell)
-                .map(|_| challenge::random_challenge::<Fr, _>(&mut rng))
+                .map(|_| challenge::random_challenge::<P::ScalarField, _>(&mut rng))
                 .collect::<Vec<_>>();
             let eval = poly.evaluate(&point).unwrap();
 
             let srs = HyperKZGSRS::setup(&mut rng, n);
-            let (pk, vk): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+            let (pk, vk): (HyperKZGProverKey<P>, HyperKZGVerifierKey<P>) = srs.trim(n);
 
-            let (comm, _) = HyperKZG::commit(&pk, &poly).unwrap();
+            let (comm, _) = HyperKZG::<P>::commit(&pk, &poly).unwrap();
 
             let mut prover_transcript = Blake3Transcript::new(b"GpuTest");
-            let proof = HyperKZG::open(&pk, &poly, &point, &eval, &mut prover_transcript).unwrap();
+            let proof =
+                HyperKZG::<P>::open(&pk, &poly, &point, &eval, &mut prover_transcript).unwrap();
 
             let mut verifier_transcript = Blake3Transcript::new(b"GpuTest");
-            HyperKZG::verify(&vk, &comm, &point, &eval, &proof, &mut verifier_transcript)
+            HyperKZG::<P>::verify(&vk, &comm, &point, &eval, &proof, &mut verifier_transcript)
                 .expect("GPU-generated proof should verify");
         }
     }
 
-    #[test]
-    fn test_batch_msm_gpu_vs_cpu() {
+    fn test_batch_msm_gpu_vs_cpu<P: GpuCurve>() {
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(42);
         let ell = 12;
         let n = 1 << ell;
         let num_polys = 5;
 
-        let polys: Vec<DensePolynomial<Fr>> = (0..num_polys)
+        let polys: Vec<DensePolynomial<P::ScalarField>> = (0..num_polys)
             .map(|_| {
-                let poly_raw = (0..n).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>();
+                let poly_raw = (0..n)
+                    .map(|_| P::ScalarField::rand(&mut rng))
+                    .collect::<Vec<_>>();
                 DensePolynomial::from(poly_raw)
             })
             .collect();
 
         let srs = HyperKZGSRS::setup(&mut rng, n);
-        let (pk, _): (HyperKZGProverKey<Bn254>, HyperKZGVerifierKey<Bn254>) = srs.trim(n);
+        let (pk, _): (HyperKZGProverKey<P>, HyperKZGVerifierKey<P>) = srs.trim(n);
 
-        let poly_refs: Vec<&DensePolynomial<Fr>> = polys.iter().collect();
+        let poly_refs: Vec<&DensePolynomial<P::ScalarField>> = polys.iter().collect();
 
-        let cpu_results = msm::batch_poly_msm_cpu::<G1Affine>(pk.g1_powers(), &poly_refs).unwrap();
-        let gpu_results =
-            msm::batch_poly_msm_gpu_bn254::<G1Affine>(pk.g1_powers(), &poly_refs).unwrap();
+        let cpu_results =
+            msm::batch_poly_msm_cpu::<P::G1Affine>(pk.g1_powers(), &poly_refs).unwrap();
+        let gpu_results = msm::batch_poly_msm_gpu::<P>(pk.g1_powers(), &poly_refs).unwrap();
 
         assert_eq!(cpu_results.len(), gpu_results.len());
         for (i, (cpu, gpu)) in cpu_results.iter().zip(gpu_results.iter()).enumerate() {
@@ -761,4 +768,29 @@ mod gpu_tests {
             );
         }
     }
+
+    /// Runs each generic test above once per curve the kernels are generated for.
+    macro_rules! per_curve {
+        ($($test:ident),* $(,)?) => {
+            mod bn254 {
+                $(#[test]
+                fn $test() {
+                    super::$test::<ark_bn254::Bn254>()
+                })*
+            }
+            mod bls12_381 {
+                $(#[test]
+                fn $test() {
+                    super::$test::<ark_bls12_381::Bls12_381>()
+                })*
+            }
+        };
+    }
+
+    per_curve!(
+        test_msm_gpu_vs_cpu,
+        test_commit_gpu_vs_cpu,
+        test_open_gpu_produces_valid_proof,
+        test_batch_msm_gpu_vs_cpu,
+    );
 }

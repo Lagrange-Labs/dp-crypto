@@ -186,8 +186,7 @@ dependencies = [
 [[package]]
 name = "ark-bls12-381"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3df4dcc01ff89867cd86b0da835f23c3f02738353aaee7dde7495af71363b8d5"
+source = "git+https://github.com/a16z/arkworks-algebra?branch=dev%2Ftwist-shout#b8f0f5129501c42c8a934f4832746d335c8f8ca1"
 dependencies = [
  "ark-ec",
  "ark-ff",
@@ -1154,6 +1153,7 @@ dependencies = [
  "anyhow",
  "arith",
  "arithmetic",
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ff",
@@ -1200,8 +1200,9 @@ dependencies = [
 [[package]]
 name = "ec-gpu"
 version = "0.2.0"
-source = "git+https://github.com/Lagrange-Labs/ec-gpu?branch=feat%2Fhkzg_gpu#a0e6ccf4d3c858455d18dd4c5216fe95121b026d"
+source = "git+https://github.com/Lagrange-Labs/ec-gpu?branch=feat%2Fbls12-381#b78c3f608c25b2c24aa7a50b27f5d4233cec9034"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ff",
@@ -1212,8 +1213,9 @@ dependencies = [
 [[package]]
 name = "ec-gpu-gen"
 version = "0.7.1"
-source = "git+https://github.com/Lagrange-Labs/ec-gpu?branch=feat%2Fhkzg_gpu#a0e6ccf4d3c858455d18dd4c5216fe95121b026d"
+source = "git+https://github.com/Lagrange-Labs/ec-gpu?branch=feat%2Fbls12-381#b78c3f608c25b2c24aa7a50b27f5d4233cec9034"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ff",

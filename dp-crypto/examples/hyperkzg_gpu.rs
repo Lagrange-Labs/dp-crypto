@@ -5,17 +5,24 @@
 //! cargo run --example hyperkzg_gpu --features cuda
 //! ```
 
-use ark_bn254::{Bn254, Fr};
-use ark_std::rand::SeedableRng;
 use ark_std::UniformRand;
+use ark_std::rand::SeedableRng;
 use dp_crypto::{
-    arkyper::{transcript::blake3::Blake3Transcript, CommitmentScheme, HyperKZG, HyperKZGGpu},
+    arkyper::{
+        CommitmentScheme, HyperKZG, HyperKZGGpu, gpu_curve::GpuCurve,
+        transcript::blake3::Blake3Transcript,
+    },
     poly::dense::DensePolynomial,
 };
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {
-    println!("=== HyperKZG GPU Example ===\n");
+    run::<ark_bn254::Bn254>("BN254")?;
+    run::<ark_bls12_381::Bls12_381>("BLS12-381")
+}
+
+fn run<P: GpuCurve>(curve: &str) -> anyhow::Result<()> {
+    println!("=== HyperKZG GPU Example ({curve}) ===\n");
 
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(42);
 
@@ -31,16 +38,18 @@ fn main() -> anyhow::Result<()> {
     println!();
 
     // Generate random polynomial
-    let poly_evals: Vec<Fr> = (0..n).map(|_| Fr::rand(&mut rng)).collect();
+    let poly_evals: Vec<P::ScalarField> = (0..n).map(|_| P::ScalarField::rand(&mut rng)).collect();
     let poly = DensePolynomial::new(poly_evals);
 
     // Generate random evaluation point
-    let point: Vec<Fr> = (0..num_vars).map(|_| Fr::rand(&mut rng)).collect();
+    let point: Vec<P::ScalarField> = (0..num_vars)
+        .map(|_| P::ScalarField::rand(&mut rng))
+        .collect();
 
     // Setup (same for both CPU and GPU)
     println!("Setting up SRS...");
     let start = Instant::now();
-    let (pk, vk) = HyperKZGGpu::<Bn254>::test_setup(&mut rng, num_vars);
+    let (pk, vk) = HyperKZGGpu::<P>::test_setup(&mut rng, num_vars);
     println!("  Setup time: {:?}\n", start.elapsed());
 
     // =========================================================================
@@ -50,18 +59,21 @@ fn main() -> anyhow::Result<()> {
 
     // CPU commit
     let start = Instant::now();
-    let (cpu_commitment, _) = HyperKZG::<Bn254>::commit(&pk, &poly)?;
+    let (cpu_commitment, _) = HyperKZG::<P>::commit(&pk, &poly)?;
     let cpu_commit_time = start.elapsed();
     println!("  CPU commit time: {:?}", cpu_commit_time);
 
     // GPU commit
     let start = Instant::now();
-    let (gpu_commitment, _) = HyperKZGGpu::<Bn254>::commit(&pk, &poly)?;
+    let (gpu_commitment, _) = HyperKZGGpu::<P>::commit(&pk, &poly)?;
     let gpu_commit_time = start.elapsed();
     println!("  GPU commit time: {:?}", gpu_commit_time);
 
     // Verify they match
-    assert_eq!(cpu_commitment.0, gpu_commitment.0, "Commitments should match!");
+    assert_eq!(
+        cpu_commitment.0, gpu_commitment.0,
+        "Commitments should match!"
+    );
     println!("  Commitments match!");
     println!(
         "  Speedup: {:.2}x\n",
@@ -74,27 +86,32 @@ fn main() -> anyhow::Result<()> {
     println!("--- Batch Commit ({} polynomials) ---", num_polys);
 
     // Generate multiple polynomials
-    let polys: Vec<DensePolynomial<Fr>> = (0..num_polys)
+    let polys: Vec<DensePolynomial<P::ScalarField>> = (0..num_polys)
         .map(|_| {
-            let evals: Vec<Fr> = (0..n).map(|_| Fr::rand(&mut rng)).collect();
+            let evals: Vec<P::ScalarField> =
+                (0..n).map(|_| P::ScalarField::rand(&mut rng)).collect();
             DensePolynomial::new(evals)
         })
         .collect();
 
     // CPU batch commit
     let start = Instant::now();
-    let cpu_commitments = HyperKZG::<Bn254>::batch_commit(&pk, &polys)?;
+    let cpu_commitments = HyperKZG::<P>::batch_commit(&pk, &polys)?;
     let cpu_batch_time = start.elapsed();
     println!("  CPU batch commit time: {:?}", cpu_batch_time);
 
     // GPU batch commit
     let start = Instant::now();
-    let gpu_commitments = HyperKZGGpu::<Bn254>::batch_commit(&pk, &polys)?;
+    let gpu_commitments = HyperKZGGpu::<P>::batch_commit(&pk, &polys)?;
     let gpu_batch_time = start.elapsed();
     println!("  GPU batch commit time: {:?}", gpu_batch_time);
 
     // Verify they match
-    for (i, ((cpu_c, _), (gpu_c, _))) in cpu_commitments.iter().zip(gpu_commitments.iter()).enumerate() {
+    for (i, ((cpu_c, _), (gpu_c, _))) in cpu_commitments
+        .iter()
+        .zip(gpu_commitments.iter())
+        .enumerate()
+    {
         assert_eq!(cpu_c.0, gpu_c.0, "Commitment {} should match!", i);
     }
     println!("  All {} commitments match!", num_polys);
@@ -111,14 +128,14 @@ fn main() -> anyhow::Result<()> {
     // CPU prove
     let mut cpu_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    let cpu_proof = HyperKZG::<Bn254>::prove(&pk, &poly, &point, None, &mut cpu_transcript)?;
+    let cpu_proof = HyperKZG::<P>::prove(&pk, &poly, &point, None, &mut cpu_transcript)?;
     let cpu_prove_time = start.elapsed();
     println!("  CPU prove time: {:?}", cpu_prove_time);
 
     // GPU prove
     let mut gpu_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    let gpu_proof = HyperKZGGpu::<Bn254>::prove(&pk, &poly, &point, None, &mut gpu_transcript)?;
+    let gpu_proof = HyperKZGGpu::<P>::prove(&pk, &poly, &point, None, &mut gpu_transcript)?;
     let gpu_prove_time = start.elapsed();
     println!("  GPU prove time: {:?}", gpu_prove_time);
 
@@ -137,7 +154,7 @@ fn main() -> anyhow::Result<()> {
     // Verify CPU proof
     let mut verify_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    HyperKZG::<Bn254>::verify(
+    HyperKZG::<P>::verify(
         &vk,
         &cpu_commitment,
         &point,
@@ -150,7 +167,7 @@ fn main() -> anyhow::Result<()> {
     // Verify GPU proof
     let mut verify_transcript = Blake3Transcript::new(b"example");
     let start = Instant::now();
-    HyperKZG::<Bn254>::verify(
+    HyperKZG::<P>::verify(
         &vk,
         &gpu_commitment,
         &point,
@@ -160,7 +177,7 @@ fn main() -> anyhow::Result<()> {
     )?;
     println!("  GPU proof verified in {:?}", start.elapsed());
 
-    println!("\n=== All tests passed! ===");
+    println!("\n=== All tests passed for {curve}! ===\n");
 
     Ok(())
 }
