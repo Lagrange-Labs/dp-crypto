@@ -64,9 +64,6 @@ impl<P: Pairing> HyperKZGSRS<P> {
             self.0
                 .powers_of_g
                 .resize(max_degree + 1, P::G1Affine::zero());
-            let powers_of_gamma_g = (0..=max_degree)
-                .map(|i| self.0.powers_of_gamma_g[&i])
-                .collect();
             let vk = ark_poly_commit::kzg10::VerifierKey {
                 g: self.0.powers_of_g[0],
                 gamma_g: self.0.powers_of_gamma_g[&0],
@@ -75,9 +72,11 @@ impl<P: Pairing> HyperKZGSRS<P> {
                 prepared_h: self.0.prepared_h.clone(),
                 prepared_beta_h: self.0.prepared_beta_h.clone(),
             };
+            // HyperKZG never hides its commitments, so the `gamma` powers are left out: they
+            // would double the points the prover key stores and loads.
             let powers = ark_poly_commit::kzg10::Powers {
                 powers_of_g: ark_std::borrow::Cow::Owned(self.0.powers_of_g),
-                powers_of_gamma_g: ark_std::borrow::Cow::Owned(powers_of_gamma_g),
+                powers_of_gamma_g: ark_std::borrow::Cow::Owned(Vec::new()),
             };
 
             (powers, vk)
@@ -88,7 +87,9 @@ impl<P: Pairing> HyperKZGSRS<P> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HyperKZGProverKey<P: Pairing> {
-    #[serde(with = "crate::serialization")]
+    /// Stored uncompressed: decompressing means a square root per point, which dominated
+    /// loading a large key, for twice the size of a few points.
+    #[serde(with = "crate::serialization::uncompressed")]
     pub kzg_pk: Powers<'static, P>,
 }
 
